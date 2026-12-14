@@ -1,5 +1,7 @@
 # PDF editor local
 
+Comment fonctionne l'outil : [article en français](https://www.custom-digital-services.com/blog/editeur-pdf-navigateur-pdf-lib/?utm_source=github&utm_medium=readme&utm_campaign=pdf-editor-local) · How it works: [English article](https://www.custom-digital-services.com/en-us/blog/editeur-pdf-navigateur-pdf-lib/?utm_source=github&utm_medium=readme&utm_campaign=pdf-editor-local)
+
 Edit PDF files 100% in your browser. No upload, no server, GDPR-friendly by design: your files never leave your device.
 
 Free tool by [Custom Digital Services](https://custom-digital-services.com). Replicates the editing features of online PDF editors (add text, shapes, images, highlights, drawings, signatures, fill forms, links, manage pages) without sending anything to a server.
