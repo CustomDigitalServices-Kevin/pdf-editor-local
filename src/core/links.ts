@@ -21,14 +21,14 @@ export type PdfRect = { x: number; y: number; width: number; height: number };
  * Build (but do not register) the /Link annotation object for a target.
  *
  * For an internal "page" target, `pageRef` MUST be the PDFRef of the
- * destination page in the FINAL document; it is required and asserted.
+ * destination page in the final document. Deleted destinations are omitted.
  */
 export function buildLinkAnnotation(
   context: PDFContext,
   rect: PdfRect,
   target: LinkTarget,
   pageRef?: PDFRef,
-): PDFObject {
+): PDFObject | null {
   const Rect = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
   const Border = [0, 0, 0];
 
@@ -56,11 +56,7 @@ export function buildLinkAnnotation(
     });
   }
 
-  if (!pageRef) {
-    throw new Error(
-      "buildLinkAnnotation: a page target requires the destination pageRef",
-    );
-  }
+  if (!pageRef) return null;
   // [ pageRef /Fit ] — open the destination page fit to the window.
   return context.obj({
     Type: "Annot",
@@ -80,10 +76,12 @@ export function attachLink(
   rect: PdfRect,
   target: LinkTarget,
   pageRef?: PDFRef,
-): void {
+): boolean {
   const context = page.doc.context;
   const annotation = buildLinkAnnotation(context, rect, target, pageRef);
+  if (!annotation) return false;
   const ref = context.register(annotation);
   // addAnnot creates the /Annots array if the page had none.
   page.node.addAnnot(ref);
+  return true;
 }
