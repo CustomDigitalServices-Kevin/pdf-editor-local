@@ -50,7 +50,13 @@ const GROUPS: Array<Array<{ id: ToolId; Icon: IconCmp }>> = [
 export function Toolbar({ tool, onTool }: { tool: ToolId; onTool: (t: ToolId) => void }) {
   const { t } = useLocale();
   return (
-    <div className="toolrail" role="toolbar" aria-label={t("tools")} aria-orientation="vertical">
+    <div
+      id="toolrail"
+      className="toolrail"
+      role="toolbar"
+      aria-label={t("tools")}
+      aria-orientation="vertical"
+    >
       {GROUPS.map((group, gi) => (
         <div key={gi} style={{ display: "contents" }}>
           {gi > 0 && <span className="rail-sep" aria-hidden="true" />}
