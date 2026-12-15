@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type React from "react";
 import { useLocale } from "../i18n/LocaleProvider";
 
@@ -10,14 +10,29 @@ type Props = {
 /** Draw a signature on a transparent canvas and hand back PNG bytes. */
 export function SignatureDialog({ onDone, onCancel }: Props) {
   const { t } = useLocale();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (trigger instanceof HTMLElement) trigger.focus();
+    };
+  }, []);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawing = useRef(false);
   const last = useRef<{ x: number; y: number } | null>(null);
 
   const pos = (e: React.PointerEvent) => {
     const c = canvasRef.current;
-    const r = c?.getBoundingClientRect();
-    return { x: e.clientX - (r?.left ?? 0), y: e.clientY - (r?.top ?? 0) };
+    if (!c) return { x: 0, y: 0 };
+    const r = c.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) * c.width) / r.width,
+      y: ((e.clientY - r.top) * c.height) / r.height,
+    };
   };
 
   const down = (e: React.PointerEvent) => {
@@ -63,14 +78,35 @@ export function SignatureDialog({ onDone, onCancel }: Props) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={onCancel}>
+    <dialog
+      ref={dialogRef}
+      className="modal-backdrop"
+      aria-labelledby="signature-title"
+      onCancel={onCancel}
+      onClick={onCancel}
+      onKeyDown={(e) => {
+        if (e.key !== "Tab") return;
+        const buttons = e.currentTarget.querySelectorAll("button");
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (e.shiftKey && e.target === first) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && e.target === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }}
+    >
       <div
         className="modal"
         onClick={(e) => {
           e.stopPropagation();
         }}
       >
-        <div className="modal-title">{t("tool_signature")}</div>
+        <div className="modal-title" id="signature-title">
+          {t("tool_signature")}
+        </div>
         <canvas
           ref={canvasRef}
           width={480}
@@ -79,20 +115,26 @@ export function SignatureDialog({ onDone, onCancel }: Props) {
           onPointerDown={down}
           onPointerMove={move}
           onPointerUp={up}
+          onPointerCancel={up}
           data-testid="sign-canvas"
         />
         <div className="modal-actions">
           <button type="button" className="btn btn-ghost" onClick={clear}>
-            {t("none")}
+            {t("clear")}
           </button>
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
-            {t("deleteEl")}
+            {t("cancel")}
           </button>
-          <button type="button" className="btn btn-primary" onClick={validate} data-testid="sign-done">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={validate}
+            data-testid="sign-done"
+          >
             OK
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
