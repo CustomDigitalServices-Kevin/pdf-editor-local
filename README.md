@@ -16,10 +16,24 @@ Free tool by [Custom Digital Services](https://custom-digital-services.com). Rep
 - **Whiteout** — cover an area
 - **Signatures** — draw a signature and place it
 - **Forms** — fill existing AcroForm fields (engine; UI surfacing planned)
-- **Links** — URL, email, internal page
-- **Pages** — insert blank, delete, rotate, reorder
+- **Links** to URLs, email addresses or pages. Links added in the editor follow reordered pages, including after reopening the exported PDF. Export skips links to deleted pages and displays a warning. Named destinations in other PDFs are outside this guarantee.
+- **Pages** can be inserted, deleted, rotated, reordered or merged from another PDF. Imported pages keep their original rotation. When you delete a page, the editor tries to remove images used only on deleted pages. If it cannot determine which images are still used, the download continues and an old signature may remain in the file.
 
 Bilingual UI (FR/EN), offline PWA, strict Content-Security-Policy (`connect-src 'self'` technically enforces the no-upload promise).
+
+## Editing / Édition
+
+Text wraps to the box width, including long words. The box grows as you type. Once you finish editing, the preview and export use the same PDF glyph widths to break lines. If text extends beyond the visible page, the editor asks before downloading. Cancel to move or resize the box. Rotating a page moves and turns its annotations with it. If the selected font cannot write a character, the editor lists the affected characters before download and suggests a handwriting font only if it covers the text.
+
+To place an element, pick a tool, tab to a page and press Enter. Select an existing element in the Elements panel. Use the arrow keys to move it, Shift with an arrow for a larger step, and Delete to remove it. Escape closes the signature dialog.
+
+Le texte revient à la ligne dans son cadre, même au milieu d’un mot trop long. Le cadre grandit pendant la saisie. Une fois la saisie terminée, l’aperçu et l’export calculent les retours à la ligne avec les mêmes largeurs de caractères du PDF. Si du texte dépasse de la page visible, l’éditeur demande confirmation avant le téléchargement. Annulez pour déplacer ou redimensionner le cadre. Quand une page pivote, les annotations suivent sa rotation et restent en place sur le document. L’éditeur signale les caractères que la police choisie ne peut pas écrire et propose une police manuscrite uniquement si elle couvre le texte.
+
+Les pages fusionnées gardent leur orientation. Les liens internes ajoutés dans l’éditeur suivent les pages déplacées, même après réouverture du PDF exporté. Si une page cible est supprimée, l’export omet les liens concernés et le signale. Cette garantie ne couvre pas les destinations nommées d’autres PDF.
+
+Quand vous supprimez une page, l’éditeur essaie de retirer les images utilisées uniquement sur les pages supprimées. S’il ne peut pas déterminer quelles images restent utilisées, le téléchargement continue et une ancienne signature peut subsister dans le fichier.
+
+Pour placer un élément, choisissez un outil, sélectionnez une page avec Tabulation et appuyez sur Entrée. Pour sélectionner un élément existant, utilisez le panneau Éléments. Déplacez-le avec les flèches, maintenez Maj pour un déplacement plus grand et utilisez Suppr pour le supprimer. Échap ferme la fenêtre de signature.
 
 ## Not in scope (v1)
 
@@ -27,7 +41,6 @@ Bilingual UI (FR/EN), offline PWA, strict Content-Security-Policy (`connect-src 
 - Creating new form fields (only filling existing ones)
 - Secure redaction — whiteout hides visually but does not remove the underlying text (same behaviour as Sejda; stated in the UI)
 - OCR of scanned documents
-- Text orientation on a rotated page follows the page (correct on non-rotated pages, which is the common case)
 - Snapping onto dotted lines drawn as vectors (only dot/underscore _characters_ are detected)
 - Variable handwriting fonts (fontkit cannot subset `fvar` tables): the bundled ten are static TTF
 
