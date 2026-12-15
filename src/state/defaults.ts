@@ -107,8 +107,10 @@ export const DEFAULT_STYLE: Style = {
   highlightColor: { r: 1, g: 0.9, b: 0.2 },
 };
 
+let nextLocalId = 0;
+
 export function uid(): string {
-  return crypto.randomUUID();
+  return typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `local-${++nextLocalId}`;
 }
 
 export function createTextAnnotation(
@@ -127,7 +129,7 @@ export function createTextAnnotation(
     w: 220,
     h: s.fontSize * 1.6,
     rotation: 0,
-    text: "Texte",
+    text: "",
     fontFamily: s.fontFamily,
     fontSize: s.fontSize,
     color: s.color,
