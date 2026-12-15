@@ -4,6 +4,7 @@ import type {
   Annotation,
   HandwritingFontKey,
   LinkTarget,
+  PageEntry,
   Rgb,
   StandardFontKey,
   TextAlign,
@@ -47,6 +48,7 @@ function FontGallery({
   value: HandwritingFontKey;
   onPick: (key: HandwritingFontKey) => void;
 }) {
+  const { t } = useLocale();
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let cancelled = false;
@@ -61,6 +63,7 @@ function FontGallery({
     <div
       className={`font-gallery${ready ? " ready" : ""}`}
       role="listbox"
+      aria-label={t("handwritingFont")}
       data-testid="font-gallery"
     >
       {HANDWRITING_FONTS.map((f) => (
@@ -86,13 +89,13 @@ function FontGallery({
 
 type FieldsProps = {
   annotation: Annotation;
-  pageCount: number;
+  pages: PageEntry[];
   onChange: (next: Annotation) => void;
 };
 
 // Reusable property fields for one annotation, rendered inside the expanded
 // element row (the persistent right "properties menu" was removed).
-export function AnnotationFields({ annotation: a, pageCount, onChange }: FieldsProps) {
+export function AnnotationFields({ annotation: a, pages, onChange }: FieldsProps) {
   const { t } = useLocale();
   return (
     <div className="el-fields-inner">
@@ -269,9 +272,9 @@ export function AnnotationFields({ annotation: a, pageCount, onChange }: FieldsP
                 onChange({ ...a, align: e.target.value as TextAlign });
               }}
             >
-              <option value="left">left</option>
-              <option value="center">center</option>
-              <option value="right">right</option>
+              <option value="left">{t("left")}</option>
+              <option value="center">{t("center")}</option>
+              <option value="right">{t("right")}</option>
             </select>
           </Row>
         </>
@@ -302,7 +305,7 @@ export function AnnotationFields({ annotation: a, pageCount, onChange }: FieldsP
                 const kind = e.target.value;
                 const target: LinkTarget =
                   kind === "page"
-                    ? { kind: "page", value: 0 }
+                    ? { kind: "page", value: pages[0]?.id ?? "" }
                     : kind === "email"
                       ? { kind: "email", value: "" }
                       : { kind: "url", value: "https://" };
@@ -319,16 +322,14 @@ export function AnnotationFields({ annotation: a, pageCount, onChange }: FieldsP
               <input
                 type="number"
                 min={1}
-                max={pageCount}
-                value={a.target.value + 1}
+                max={pages.length}
+                step={1}
+                placeholder={t("deletedPage")}
+                value={pages.findIndex((p) => p.id === a.target.value) + 1 || ""}
                 onChange={(e) => {
-                  onChange({
-                    ...a,
-                    target: {
-                      kind: "page",
-                      value: Math.max(0, Number(e.target.value) - 1),
-                    },
-                  });
+                  const n = Math.trunc(Number(e.target.value));
+                  const page = pages[Math.max(1, Math.min(pages.length, n)) - 1];
+                  if (page) onChange({ ...a, target: { kind: "page", value: page.id } });
                 }}
               />
             ) : (
