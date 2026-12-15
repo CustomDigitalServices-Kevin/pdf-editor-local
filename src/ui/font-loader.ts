@@ -2,7 +2,9 @@
 // shared by the on-screen FontFace and the PDF export (embedding needs the
 // same bytes). Everything is cached for the session.
 
-import type { HandwritingFontKey } from "../core/types";
+import { PDFDocument, type PDFFont } from "@cantoo/pdf-lib";
+import { embedTextFont } from "../core/export";
+import type { FontKey, HandwritingFontKey } from "../core/types";
 import { handwritingFont } from "../core/fonts";
 
 // Uint8Array<ArrayBuffer> (not ArrayBufferLike): FontFace() refuses a view
@@ -43,4 +45,26 @@ export function ensureHandwritingFace(key: HandwritingFontKey): Promise<void> {
     faceCache.delete(key);
   });
   return p;
+}
+
+// Use the same font metrics as the exporter, independently of browser fallbacks.
+const metrics = new Map<FontKey, Promise<PDFFont>>();
+const loadedMetrics = new Map<FontKey, PDFFont>();
+
+export function loadedPreviewFont(key: FontKey) {
+  return loadedMetrics.get(key);
+}
+
+export function previewFont(key: FontKey): Promise<PDFFont> {
+  const cached = metrics.get(key);
+  if (cached) return cached;
+  const font = PDFDocument.create().then((doc) =>
+    embedTextFont(doc, key, loadHandwritingFontBytes),
+  );
+  metrics.set(key, font);
+  void font.then(
+    (value) => loadedMetrics.set(key, value),
+    () => metrics.delete(key),
+  );
+  return font;
 }

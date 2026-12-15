@@ -11,17 +11,18 @@ type Props = {
   onMove: (i: number, dir: -1 | 1) => void;
   onInsertBlank: () => void;
   onMerge: () => void;
+  busy: boolean;
 };
 
 export function Thumbnails(props: Props) {
   const { t } = useLocale();
   const { pages } = props;
   return (
-    <div className="pages-panel">
+    <div id="pages-panel" className="pages-panel">
       <div className="panel-head">{t("pages")}</div>
       <ol className="thumb-list">
         {pages.map((p, i) => (
-          <li key={i} className={`thumb${i === props.activePage ? " active" : ""}`}>
+          <li key={p.id} className={`thumb${i === props.activePage ? " active" : ""}`}>
             <button
               type="button"
               className="thumb-index"
@@ -33,9 +34,9 @@ export function Thumbnails(props: Props) {
               <span>{i + 1}</span>
               <span className="thumb-badge">
                 {p.source.kind === "blank"
-                  ? "vierge"
+                  ? t("blank")
                   : p.source.kind === "imported"
-                    ? "importé"
+                    ? t("imported")
                     : ""}
                 {p.rotation !== 0 ? ` ${p.rotation}°` : ""}
               </span>
@@ -104,7 +105,13 @@ export function Thumbnails(props: Props) {
           <IconBlankPage />
           {t("insertBlank")}
         </button>
-        <button type="button" className="btn" onClick={props.onMerge} data-testid="merge-pdf">
+        <button
+          type="button"
+          className="btn"
+          disabled={props.busy}
+          onClick={props.onMerge}
+          data-testid="merge-pdf"
+        >
           <IconMerge />
           {t("mergePdf")}
         </button>

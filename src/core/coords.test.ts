@@ -11,6 +11,8 @@ import type { PageGeometry } from "./types";
 
 // A 600 x 800 pt page (portrait media box).
 const base = (rotation: PageGeometry["rotation"], scale = 1): PageGeometry => ({
+  x: 0,
+  y: 0,
   widthPt: 600,
   heightPt: 800,
   scale,
@@ -72,14 +74,12 @@ describe("pointOverlayToPdf — rotation 270", () => {
 
 describe("rectOverlayToPdf — rotation 0", () => {
   it("keeps width/height and places the bottom-left corner", () => {
-    expect(rectOverlayToPdf({ x: 100, y: 50, w: 200, h: 30 }, base(0))).toEqual(
-      {
-        x: 100,
-        y: 720,
-        width: 200,
-        height: 30,
-      },
-    );
+    expect(rectOverlayToPdf({ x: 100, y: 50, w: 200, h: 30 }, base(0))).toEqual({
+      x: 100,
+      y: 720,
+      width: 200,
+      height: 30,
+    });
   });
 });
 

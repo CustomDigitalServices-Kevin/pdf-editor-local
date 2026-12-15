@@ -13,15 +13,12 @@ import {
   createTextAnnotation,
   createImageAnnotation,
 } from "../state/defaults";
-import {
-  annotationRect,
-  rectFromDrag,
-  resizeAnnotation,
-  translateAnnotation,
-} from "../state/geometry";
+import { annotationRect, resizeAnnotation, translateAnnotation } from "../state/geometry";
 import { useLocale } from "../i18n/LocaleProvider";
 import { fontCss, isHandwritingFont } from "../core/fonts";
-import { ensureHandwritingFace } from "./font-loader";
+import type { PDFFont } from "@cantoo/pdf-lib";
+import { layoutText } from "../core/text-layout";
+import { ensureHandwritingFace, previewFont } from "./font-loader";
 import { probePageText, makeMeasurer, sampleColorAt } from "../engines/pdf/text-probe";
 import { dotRunAt, nearestStyleSource, styleFromItem } from "../state/text-probe";
 import type { ProbeItem, Measure } from "../state/text-probe";
@@ -62,7 +59,14 @@ type Drag =
   | { mode: "create-line"; x0: number; y0: number; x1: number; y1: number }
   | { mode: "create-ink"; points: Array<[number, number]> }
   | { mode: "move"; id: string; orig: Annotation; startVx: number; startVy: number }
-  | { mode: "resize"; id: string; orig: Annotation; startVx: number; startVy: number };
+  | {
+      mode: "resize";
+      id: string;
+      orig: Annotation;
+      startVx: number;
+      startVy: number;
+      font: PDFFont | null;
+    };
 
 type Placement = { w: number; h: number; round: boolean; img: PendingImage | null };
 
@@ -121,17 +125,16 @@ export function PageView(props: Props) {
 
   // Render the page (or a white blank) whenever inputs change.
   useEffect(() => {
-    let cancelled = false;
-    // Read through a function: the flag flips during the awaits below and a
-    // narrowed `cancelled` would be stale.
-    const alive = () => !cancelled;
+    const controller = new AbortController();
+    const alive = () => !controller.signal.aborted;
     const canvas = canvasRef.current;
     if (!canvas) return;
     setProbeReady(false);
     const src = entry.source;
     if (src.kind === "blank") {
-      const w = Math.floor(src.width * scale);
-      const h = Math.floor(src.height * scale);
+      const swap = entry.rotation % 180 !== 0;
+      const w = Math.floor((swap ? src.height : src.width) * scale);
+      const h = Math.floor((swap ? src.width : src.height) * scale);
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d");
@@ -146,7 +149,7 @@ export function PageView(props: Props) {
     }
     const doc = src.kind === "imported" ? importedDoc : pdfDoc;
     if (doc) {
-      renderPage(doc, src.index + 1, canvas, scale, entry.rotation)
+      renderPage(doc, src.index + 1, canvas, scale, entry.rotation, controller.signal)
         .then(async (s) => {
           if (!alive()) return;
           setSize({ w: s.widthPx, h: s.heightPx });
@@ -163,7 +166,7 @@ export function PageView(props: Props) {
         });
     }
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [pdfDoc, importedDoc, entry.source, entry.rotation, scale]);
 
@@ -177,7 +180,7 @@ export function PageView(props: Props) {
     const hit = dotRunAt(probe, vx, vy, measurerFor);
     const anchor = hit ? { x: hit.rect.x, y: hit.rect.y + hit.rect.h / 2 } : { x: vx, y: vy };
     const source = nearestStyleSource(probe, anchor.x, anchor.y) ?? hit?.item ?? null;
-    const o: TextOverrides = {};
+    const o: TextOverrides = { text: t("text") };
     if (source) {
       const detected = styleFromItem(source);
       if (!isHandwritingFont(style.fontFamily)) o.fontFamily = detected.fontFamily;
@@ -225,15 +228,7 @@ export function PageView(props: Props) {
     return { vx: (clientX - (rect?.left ?? 0)) / scale, vy: (clientY - (rect?.top ?? 0)) / scale };
   };
 
-  const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    const { vx, vy } = toView(e.clientX, e.clientY);
-    overlayRef.current?.setPointerCapture(e.pointerId);
-
-    if (tool === "select") {
-      props.onSelect(null);
-      return;
-    }
+  const place = (vx: number, vy: number) => {
     if (placement) {
       const x = vx - placement.w / 2;
       const y = vy - placement.h / 2;
@@ -255,9 +250,41 @@ export function PageView(props: Props) {
           createRectTool(tool, pageIndex, { x, y, w: placement.w, h: placement.h }, style),
         );
       }
-      return;
     }
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.key !== "Enter" || !size.w) return;
+    e.preventDefault();
+    const x = size.w / (2 * scale);
+    const y = size.h / (2 * scale);
     if (tool === "line" || tool === "arrow") {
+      props.onCreate(createLineTool(tool, pageIndex, x - 50, y, x + 50, y, style));
+    } else if (tool === "ink") {
+      props.onCreate(
+        createInkAnnotation(
+          pageIndex,
+          [
+            [x - 50, y],
+            [x + 50, y],
+          ],
+          style,
+        ),
+      );
+    } else {
+      place(x, y);
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    const { vx, vy } = toView(e.clientX, e.clientY);
+    overlayRef.current?.setPointerCapture(e.pointerId);
+    if (tool === "select") {
+      props.onSelect(null);
+    } else if (placement) {
+      place(vx, vy);
+    } else if (tool === "line" || tool === "arrow") {
       setDrag({ mode: "create-line", x0: vx, y0: vy, x1: vx, y1: vy });
     } else if (tool === "ink") {
       setDrag({ mode: "create-ink", points: [[vx, vy]] });
@@ -277,13 +304,10 @@ export function PageView(props: Props) {
           translateAnnotation(drag.orig, vx - drag.startVx, vy - drag.startVy),
         );
       } else {
-        const base = annotationRect(drag.orig);
-        if (base) {
-          props.onUpdate(
-            drag.id,
-            resizeAnnotation(drag.orig, rectFromDrag(base.x, base.y, vx, vy)),
-          );
-        }
+        props.onUpdate(
+          drag.id,
+          resizeAnnotation(drag.orig, vx - drag.startVx, vy - drag.startVy, drag.font),
+        );
       }
       return;
     }
@@ -322,11 +346,11 @@ export function PageView(props: Props) {
     setDrag({ mode: "move", id: a.id, orig: a, startVx: vx, startVy: vy });
   };
 
-  const startResize = (e: React.PointerEvent, a: Annotation) => {
+  const startResize = (e: React.PointerEvent, a: Annotation, font: PDFFont | null) => {
     e.stopPropagation();
     overlayRef.current?.setPointerCapture(e.pointerId);
     const { vx, vy } = toView(e.clientX, e.clientY);
-    setDrag({ mode: "resize", id: a.id, orig: a, startVx: vx, startVy: vy });
+    setDrag({ mode: "resize", id: a.id, orig: a, startVx: vx, startVy: vy, font });
   };
 
   return (
@@ -334,43 +358,50 @@ export function PageView(props: Props) {
       <canvas ref={canvasRef} className="page-canvas" />
       <div
         ref={overlayRef}
+        role="group"
+        aria-label={`${t("linkPage")} ${pageIndex + 1}. ${t("keyboardHelp")}`}
+        tabIndex={0}
+        onFocus={(e) => {
+          if (
+            e.target === e.currentTarget &&
+            selectedId &&
+            !annotations.some((a) => a.id === selectedId)
+          ) {
+            props.onSelect(null);
+          }
+        }}
+        onKeyDown={onKeyDown}
         className={`page-overlay${placement || tool === "line" || tool === "arrow" || tool === "ink" ? " placing" : ""}`}
         style={{ width: size.w, height: size.h }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={() => {
+          setDrag(null);
+        }}
         onPointerLeave={onPointerLeave}
         data-testid={`overlay-${pageIndex}`}
         data-probe={probeReady ? "ready" : "pending"}
       >
-        <svg className="vector-layer" width={size.w} height={size.h}>
-          {annotations.map((a) =>
-            a.type === "line" || a.type === "arrow" ? (
-              <VectorLine
-                key={a.id}
-                a={a}
-                scale={scale}
-                selected={a.id === selectedId}
-                onSelect={(e) => {
-                  startMove(e, a);
-                }}
-              />
-            ) : a.type === "ink" ? (
-              <VectorInk
-                key={a.id}
-                a={a}
-                scale={scale}
-                selected={a.id === selectedId}
-                onSelect={(e) => {
-                  startMove(e, a);
-                }}
-              />
-            ) : null,
-          )}
-          <DraftVector drag={drag} scale={scale} />
-        </svg>
-
         {annotations.map((a) => {
+          if (a.type === "line" || a.type === "arrow" || a.type === "ink") {
+            const vectorProps = {
+              scale,
+              selected: a.id === selectedId,
+              onSelect: (e: React.PointerEvent) => {
+                startMove(e, a);
+              },
+            };
+            return (
+              <svg key={a.id} className="vector-layer" width={size.w} height={size.h}>
+                {a.type === "ink" ? (
+                  <VectorInk a={a} {...vectorProps} />
+                ) : (
+                  <VectorLine a={a} {...vectorProps} />
+                )}
+              </svg>
+            );
+          }
           const rect = annotationRect(a);
           if (!rect) return null;
           return (
@@ -381,12 +412,8 @@ export function PageView(props: Props) {
               scale={scale}
               selected={a.id === selectedId}
               editing={a.id === props.editingId}
-              onMove={(e) => {
-                startMove(e, a);
-              }}
-              onResize={(e) => {
-                startResize(e, a);
-              }}
+              onMove={startMove}
+              onResize={startResize}
               onStartEdit={() => {
                 props.onStartEdit(a.id);
               }}
@@ -397,6 +424,11 @@ export function PageView(props: Props) {
           );
         })}
 
+        {drag && (
+          <svg className="vector-layer" width={size.w} height={size.h}>
+            <DraftVector drag={drag} scale={scale} />
+          </svg>
+        )}
         {placement && (
           <div
             ref={ghostRef}
@@ -423,15 +455,17 @@ function rgbCss(c: { r: number; g: number; b: number }): string {
 function EditableText({
   initial,
   onCommit,
+  editorRef: ref,
 }: {
   initial: string;
   onCommit: (text: string) => void;
+  editorRef: React.RefObject<HTMLDivElement | null>;
 }) {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const original = useRef(initial);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (el.textContent !== initial) el.textContent = initial;
+    el.textContent = original.current;
     // Focus on the NEXT frame, after the placing click's default focus has
     // settled: focusing during the same click would be immediately blurred
     // (the click moves focus to the page), unmounting the editor.
@@ -447,12 +481,11 @@ function EditableText({
       cancelAnimationFrame(raf);
     };
     // Mount-only: never rewrite the node while the user is typing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ref]);
   return (
     <div
       ref={ref}
-      contentEditable
+      contentEditable="plaintext-only"
       suppressContentEditableWarning
       data-testid="text-edit"
       onPointerDown={(e) => {
@@ -464,15 +497,18 @@ function EditableText({
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
-          ref.current?.blur();
+          const overlay = e.currentTarget.closest<HTMLElement>(".page-overlay");
+          e.currentTarget.blur();
+          overlay?.focus({ preventScroll: true });
         }
       }}
       onBlur={() => {
-        onCommit(ref.current?.textContent ?? "");
+        onCommit(ref.current?.innerText ?? "");
       }}
       style={{
         width: "100%",
-        height: "100%",
+        minHeight: "1em",
+        overflowWrap: "anywhere",
         outline: "none",
         cursor: "text",
         whiteSpace: "pre-wrap",
@@ -487,15 +523,33 @@ function BoxAnnot(props: {
   scale: number;
   selected: boolean;
   editing: boolean;
-  onMove: (e: React.PointerEvent) => void;
-  onResize: (e: React.PointerEvent) => void;
+  onMove: (e: React.PointerEvent, annotation: Annotation) => void;
+  onResize: (e: React.PointerEvent, annotation: Annotation, font: PDFFont | null) => void;
   onStartEdit: () => void;
   onCommitText: (text: string) => void;
 }) {
   const { a, rect, scale, selected } = props;
+  const editorRef = useRef<HTMLDivElement | null>(null);
   // A handwriting font is registered on first use; the browser re-lays out
   // the text once the FontFace joins document.fonts.
   const fontKey = a.type === "text" ? a.fontFamily : null;
+  const [metrics, setMetrics] = useState<PDFFont | null>(null);
+  useEffect(() => {
+    if (!fontKey) return;
+    let active = true;
+    setMetrics(null);
+    void previewFont(fontKey).then(
+      (font) => {
+        if (active) setMetrics(font);
+      },
+      () => {
+        if (active) setMetrics(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [fontKey]);
   useEffect(() => {
     if (fontKey && isHandwritingFont(fontKey)) {
       ensureHandwritingFace(fontKey).catch(() => {
@@ -510,13 +564,23 @@ function BoxAnnot(props: {
     width: rect.w * scale,
     height: rect.h * scale,
     boxSizing: "border-box",
+    transform: "rotation" in a ? `rotate(${a.rotation}deg)` : undefined,
     cursor: "move",
     outline: selected ? `1.5px solid ${ACCENT}` : "none",
   };
 
   let inner: React.ReactNode = null;
+  // Pointer down precedes blur, so the editable DOM can be newer than the model.
+  const dragBase = () => {
+    if (a.type !== "text") return a;
+    const text = editorRef.current?.innerText ?? a.text;
+    const draft = { ...a, text };
+    if (!metrics) return draft;
+    const layout = layoutText(draft, metrics);
+    return { ...draft, w: layout.width, h: layout.height };
+  };
   if (a.type === "rect" || a.type === "ellipse") {
-    style.border = a.stroke ? `${a.strokeWidth}px solid ${rgbCss(a.stroke)}` : "none";
+    style.border = a.stroke ? `${a.strokeWidth * scale}px solid ${rgbCss(a.stroke)}` : "none";
     style.background = a.fill ? rgbCss(a.fill) : "transparent";
     style.opacity = a.opacity;
     if (a.type === "ellipse") style.borderRadius = "50%";
@@ -530,7 +594,8 @@ function BoxAnnot(props: {
       position: "absolute",
       left: 0,
       right: 0,
-      height: 2,
+      height: Math.max(1, a.h * 0.06) * scale,
+      transform: "translateY(-50%)",
       background: rgbCss(a.color),
       top: a.type === "underline" ? "92%" : "50%",
     };
@@ -546,16 +611,42 @@ function BoxAnnot(props: {
     style.fontStyle = font.fontStyle;
     if (a.background) style.background = rgbCss(a.background);
     style.fontSize = a.fontSize * scale;
-    style.lineHeight = 1.15;
+    const layout = metrics ? layoutText(a, metrics) : null;
+    style.lineHeight = `${(layout?.lineHeight ?? a.fontSize * 1.15) * scale}px`;
     style.textAlign = a.align;
     style.whiteSpace = "pre-wrap";
-    style.overflow = props.editing ? "visible" : "hidden";
-    if (props.editing) style.cursor = "text";
-    inner = props.editing ? (
-      <EditableText initial={a.text} onCommit={props.onCommitText} />
-    ) : (
-      a.text
-    );
+    style.overflowWrap = "anywhere";
+    style.height = "auto";
+    style.minHeight = rect.h * scale;
+    if (props.editing) {
+      style.cursor = "text";
+      inner = <EditableText initial={a.text} onCommit={props.onCommitText} editorRef={editorRef} />;
+    } else if (layout) {
+      style.width = layout.width * scale;
+      style.height = layout.height * scale;
+      inner = (
+        <svg
+          width="100%"
+          height="100%"
+          style={{ display: "block", overflow: "visible", whiteSpace: "pre" }}
+        >
+          {layout.lines.map((line, i) => (
+            <text
+              key={i}
+              x={line.x * scale}
+              y={line.y * scale}
+              fill="currentColor"
+              textLength={line.length * scale}
+              lengthAdjust="spacingAndGlyphs"
+            >
+              {line.text}
+            </text>
+          ))}
+        </svg>
+      );
+    } else {
+      inner = a.text;
+    }
   } else if (a.type === "image" || a.type === "signature") {
     inner = <ImageAnnotImg a={a} />;
   }
@@ -563,14 +654,18 @@ function BoxAnnot(props: {
   return (
     <div
       style={style}
-      onPointerDown={props.onMove}
+      onPointerDown={(e) => {
+        props.onMove(e, dragBase());
+      }}
       onDoubleClick={a.type === "text" ? props.onStartEdit : undefined}
       data-annot={a.id}
     >
       {inner}
       {selected && annotationResizable(a) && (
         <div
-          onPointerDown={props.onResize}
+          onPointerDown={(e) => {
+            props.onResize(e, dragBase(), metrics);
+          }}
           style={{
             position: "absolute",
             right: -6,
@@ -595,8 +690,7 @@ function annotationResizable(a: Annotation): boolean {
 function ImageAnnotImg({ a }: { a: ImageAnnot }) {
   const url = useMemo(
     () => URL.createObjectURL(new Blob([a.bytes.slice()], { type: a.mime })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [a.id],
+    [a.bytes, a.mime],
   );
   useEffect(
     () => () => {
@@ -651,7 +745,7 @@ function VectorLine(props: {
 
 function ArrowHead({ a, scale }: { a: LineAnnot; scale: number }) {
   const angle = Math.atan2((a.y2 - a.y1) * scale, (a.x2 - a.x1) * scale);
-  const head = Math.max(8, a.strokeWidth * scale * 4);
+  const head = Math.max(6, a.strokeWidth * 4) * scale;
   const spread = (25 * Math.PI) / 180;
   const x2 = a.x2 * scale;
   const y2 = a.y2 * scale;

@@ -3,10 +3,12 @@ import { useLocale } from "../i18n/LocaleProvider";
 import { loadPdf, getPageInfo } from "../engines/pdf/render";
 import type { PdfDoc } from "../engines/pdf/render";
 import type { Annotation, PageEntry, PageRotation } from "../core/types";
-import { exportPdf } from "../core/export";
-import { DEFAULT_STYLE } from "../state/defaults";
+import { EncryptedPDFError, PDFDocument } from "@cantoo/pdf-lib";
+import { exportPdf, UnsupportedCharacters } from "../core/export";
+import { arrowDelta, rotateWithPage, translateAnnotation } from "../state/geometry";
+import { DEFAULT_STYLE, uid } from "../state/defaults";
 import type { Style, ToolId } from "../state/defaults";
-import { loadHandwritingFontBytes } from "./font-loader";
+import { loadedPreviewFont, loadHandwritingFontBytes } from "./font-loader";
 import { Toolbar } from "./Toolbar";
 import { PageView } from "./PageView";
 import type { PendingImage } from "./PageView";
@@ -22,25 +24,76 @@ function normalizeRotation(deg: number): PageRotation {
   return ((((Math.round(deg / 90) * 90) % 360) + 360) % 360) as PageRotation;
 }
 
+type WorkspacePage = PageEntry & { width: number; height: number };
+
+type Notice =
+  | "notPdf"
+  | "damagedPdf"
+  | "protectedPdf"
+  | "missingLink"
+  | "exportError"
+  | "imageError"
+  | UnsupportedCharacters;
+const panels = { toolrail: "tools", "pages-panel": "pages", elements: "elements" } as const;
+
+function fitScale(width: number, viewport: number) {
+  const available = viewport - (viewport < 900 ? 40 : 660);
+  return Math.min(1.8, Math.max(1, available) / width);
+}
+
+function needsOrientation(bytes: Uint8Array) {
+  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 2; i + 4 <= bytes.length && bytes[i] === 0xff;) {
+    const marker = bytes[i + 1];
+    if (marker === 0xda || marker === 0xd9) break;
+    const end = i + 2 + data.getUint16(i + 2);
+    const tiff = i + 10;
+    if (
+      marker === 0xe1 &&
+      end <= bytes.length &&
+      tiff + 8 <= end &&
+      data.getUint32(i + 4) === 0x45786966
+    ) {
+      const little = data.getUint16(tiff) === 0x4949;
+      const directory = tiff + data.getUint32(tiff + 4, little);
+      if (directory + 2 > end) return false;
+      const count = data.getUint16(directory, little);
+      for (let j = 0, tag = directory + 2; j < count && tag + 12 <= end; j++, tag += 12) {
+        if (data.getUint16(tag, little) === 0x0112) {
+          const orientation = data.getUint16(tag + 8, little);
+          return orientation >= 2 && orientation <= 8;
+        }
+      }
+    }
+    i = end;
+  }
+  return false;
+}
+
 /** Fit an image to a sensible default footprint (view points). */
-async function imageDefaultSize(
-  bytes: Uint8Array,
-  mime: string,
-): Promise<{ w: number; h: number }> {
+async function prepareImage(bytes: Uint8Array, mime: string) {
+  const bmp = await createImageBitmap(new Blob([bytes.slice()], { type: mime }));
   try {
-    const bmp = await createImageBitmap(new Blob([bytes.slice()], { type: mime }));
     const nw = bmp.width || 1;
     const nh = bmp.height || 1;
-    bmp.close();
+    // The browser applies EXIF orientation, whereas PDF JPEG streams use raw pixels.
+    if (mime === "image/jpeg" && needsOrientation(bytes)) {
+      const canvas = new OffscreenCanvas(nw, nh);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Cannot orient JPEG");
+      ctx.drawImage(bmp, 0, 0);
+      const oriented = await canvas.convertToBlob({ type: mime, quality: 0.95 });
+      bytes = new Uint8Array(await oriented.arrayBuffer());
+    }
     let w = 180;
     let h = (180 * nh) / nw;
     if (h > 260) {
       h = 260;
       w = (260 * nw) / nh;
     }
-    return { w: Math.round(w), h: Math.round(h) };
-  } catch {
-    return { w: 180, h: 120 };
+    return { bytes, w: Math.round(w), h: Math.round(h) };
+  } finally {
+    bmp.close();
   }
 }
 
@@ -61,16 +114,36 @@ export function App() {
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PdfDoc | null>(null);
   const [blankSize, setBlankSize] = useState(A4);
-  const [pages, setPages] = useState<PageEntry[]>([]);
+  const [pages, setPages] = useState<WorkspacePage[]>([]);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const initialPages = useRef<PageEntry[]>([]);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [panel, setPanel] = useState<keyof typeof panels | null>(null);
   const [tool, setTool] = useState<ToolId>("select");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [scale, setScale] = useState(1.3);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const widestPage = pages.reduce(
+    (width, p) => Math.max(width, p.rotation % 180 ? p.height : p.width),
+    1,
+  );
+  const fitted = fitScale(widestPage, viewport);
+  const scale = zoom ?? fitted;
+  useEffect(() => {
+    const resize = () => {
+      if (viewport === window.innerWidth) return;
+      setViewport(window.innerWidth);
+    };
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("resize", resize);
+    };
+  }, [viewport]);
   const [activePage, setActivePage] = useState(0);
   const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
   const [signOpen, setSignOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"merging" | "exporting" | null>(null);
   // Session preference for new text boxes: the font last chosen in the
   // properties (a handwriting choice sticks for the next boxes).
   const [textStyle, setTextStyle] = useState<Style>(DEFAULT_STYLE);
@@ -78,32 +151,92 @@ export function App() {
   // Imported PDFs: pdfjs proxy for on-screen render, raw bytes for export.
   const importedDocs = useRef(new Map<string, PdfDoc>());
   const importedBytes = useRef(new Map<string, Uint8Array>());
+  const loadVersion = useRef(0);
 
-  const loadFile = useCallback(async (file: File) => {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const doc = await loadPdf(bytes);
-    const infos = await Promise.all(
-      Array.from({ length: doc.numPages }, (_, i) => getPageInfo(doc, i + 1)),
-    );
-    setPdfBytes(bytes);
-    setPdfDoc(doc);
-    setBlankSize(infos[0] ? { w: infos[0].mediaWidth, h: infos[0].mediaHeight } : A4);
-    setPages(
-      infos.map((info, i) => ({
-        source: { kind: "original", index: i },
+  const loadFile = async (file: File, merge = false) => {
+    const version = ++loadVersion.current;
+    const current = () => version === loadVersion.current;
+    setNotice(null);
+    if (merge) setBusy("merging");
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!current()) return;
+      if (!bytes.length) {
+        setNotice("damagedPdf");
+        return;
+      }
+      if (!new TextDecoder().decode(bytes.subarray(0, 1024)).includes("%PDF-")) {
+        setNotice("notPdf");
+        return;
+      }
+      // Check the export reader too: PDF.js can display some encrypted files.
+      const source = await PDFDocument.load(bytes);
+      if (!current()) return;
+      const doc = await loadPdf(bytes);
+      if (!current() || !doc.numPages || source.getPageCount() !== doc.numPages) {
+        if (current()) setNotice("damagedPdf");
+        await doc.loadingTask.destroy();
+        return;
+      }
+      const infos = await Promise.all(
+        Array.from({ length: doc.numPages }, (_, i) => getPageInfo(doc, i + 1)),
+      );
+      if (!current()) {
+        await doc.loadingTask.destroy();
+        return;
+      }
+      const docId = uid();
+      const entries = infos.map((info, index): WorkspacePage => ({
+        width: info.mediaWidth,
+        height: info.mediaHeight,
+        id: uid(),
+        source: merge ? { kind: "imported", docId, index } : { kind: "original", index },
         rotation: normalizeRotation(info.intrinsicRotation),
-      })),
-    );
-    setAnnotations([]);
-    setSelectedId(null);
-    setActivePage(0);
-    // Fit the widest page to the available canvas width (rail + panels aside).
-    const maxW = Math.max(...infos.map((i) => i.mediaWidth), 1);
-    const availW = window.innerWidth - 544;
-    setScale(Math.min(1.8, Math.max(0.5, availW / maxW)));
-  }, []);
+      }));
+      if (merge) {
+        importedDocs.current.set(docId, doc);
+        importedBytes.current.set(docId, bytes);
+        setPages((prev) => [...prev, ...entries]);
+        return;
+      }
+      setPdfBytes(bytes);
+      setPdfDoc(doc);
+      setAnnotations([]);
+      setSelectedId(null);
+      setEditingId(null);
+      setTool("select");
+      setPendingImage(null);
+      setZoom(null);
+      setBlankSize(infos[0] ? { w: infos[0].mediaWidth, h: infos[0].mediaHeight } : A4);
+      initialPages.current = entries;
+      setPages(entries);
+      setActivePage(0);
+    } catch (error) {
+      if (!current()) return;
+      setNotice(
+        error instanceof EncryptedPDFError ||
+          (error instanceof Error && error.name === "PasswordException")
+          ? "protectedPdf"
+          : "damagedPdf",
+      );
+    } finally {
+      if (current()) setBusy(null);
+    }
+  };
 
   const reset = () => {
+    const changed =
+      pages.length !== initialPages.current.length ||
+      pages.some((p, i) => {
+        const original = initialPages.current[i];
+        return p.id !== original?.id || p.rotation !== original.rotation;
+      });
+    if ((changed || annotations.length) && !window.confirm(t("discardChanges"))) return;
+    setNotice(null);
+    setPanel(null);
+    setEditingId(null);
+    initialPages.current = [];
+    setZoom(null);
     setPdfBytes(null);
     setPdfDoc(null);
     setPages([]);
@@ -120,9 +253,16 @@ export function App() {
     bytes: Uint8Array,
     mime: "image/png" | "image/jpeg",
   ) => {
-    void imageDefaultSize(bytes, mime).then((sz) => {
-      setPendingImage({ type, bytes, mime, w: sz.w, h: sz.h });
-    });
+    void prepareImage(bytes, mime).then(
+      (image) => {
+        setPendingImage({ type, mime, ...image });
+      },
+      () => {
+        setPendingImage(null);
+        setTool("select");
+        setNotice("imageError");
+      },
+    );
   };
 
   const onCreate = (a: Annotation) => {
@@ -178,7 +318,9 @@ export function App() {
   // deleted the whole text box).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Delete" || !selectedId) return;
+      if (!selectedId || signOpen || e.defaultPrevented) return;
+      const delta = arrowDelta(e.key, e.shiftKey ? 10 : 1);
+      if (!delta && e.key !== "Delete") return;
       const active = document.activeElement;
       if (active instanceof HTMLElement) {
         const tag = active.tagName;
@@ -186,15 +328,20 @@ export function App() {
         if (active.isContentEditable) return;
       }
       e.preventDefault();
-      onDeleteSelected();
+      if (!delta) onDeleteSelected();
+      else
+        setAnnotations((prev) =>
+          prev.map((a) => (a.id === selectedId ? translateAnnotation(a, delta.dx, delta.dy) : a)),
+        );
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, [selectedId, onDeleteSelected]);
+  }, [selectedId, onDeleteSelected, signOpen]);
 
   const pickTool = (id: ToolId) => {
+    if (id !== "signature") setPanel(null);
     setTool(id);
     setSelectedId(null);
     if (id === "image") {
@@ -222,6 +369,20 @@ export function App() {
 
   // --- page operations, keeping annotation.page indices consistent ---
   const rotatePage = (i: number) => {
+    const page = pages[i];
+    if (!page) return;
+    const height = page.rotation % 180 ? page.width : page.height;
+    setAnnotations((prev) =>
+      prev.map((a) =>
+        a.page === i
+          ? rotateWithPage(
+              a,
+              height,
+              a.type === "text" ? loadedPreviewFont(a.fontFamily) : undefined,
+            )
+          : a,
+      ),
+    );
     setPages((prev) =>
       prev.map((p, idx) =>
         idx === i ? { ...p, rotation: ((p.rotation + 90) % 360) as PageRotation } : p,
@@ -231,6 +392,7 @@ export function App() {
 
   const deletePage = (i: number) => {
     if (pages.length <= 1) return;
+    setActivePage((active) => Math.min(active > i ? active - 1 : active, pages.length - 2));
     setPages((prev) => prev.filter((_, idx) => idx !== i));
     setAnnotations((prev) =>
       prev.filter((a) => a.page !== i).map((a) => (a.page > i ? { ...a, page: a.page - 1 } : a)),
@@ -240,7 +402,10 @@ export function App() {
 
   const insertBlank = () => {
     const at = activePage;
-    const entry: PageEntry = {
+    const entry: WorkspacePage = {
+      width: blankSize.w,
+      height: blankSize.h,
+      id: uid(),
       source: { kind: "blank", width: blankSize.w, height: blankSize.h },
       rotation: 0,
     };
@@ -255,18 +420,7 @@ export function App() {
     input.onchange = () => {
       const f = input.files?.[0];
       if (!f) return;
-      void f.arrayBuffer().then(async (buf) => {
-        const bytes = new Uint8Array(buf);
-        const docId = crypto.randomUUID();
-        const proxy = await loadPdf(bytes.slice());
-        importedDocs.current.set(docId, proxy);
-        importedBytes.current.set(docId, bytes);
-        const added: PageEntry[] = Array.from({ length: proxy.numPages }, (_unused, i) => ({
-          source: { kind: "imported", docId, index: i },
-          rotation: 0,
-        }));
-        setPages((prev) => [...prev, ...added]);
-      });
+      void loadFile(f, true);
     };
     input.click();
   };
@@ -274,6 +428,7 @@ export function App() {
   const movePage = (i: number, dir: -1 | 1) => {
     const j = i + dir;
     if (j < 0 || j >= pages.length) return;
+    setActivePage((active) => (active === i ? j : active === j ? i : active));
     setPages((prev) => {
       const copy = [...prev];
       const a = copy[i];
@@ -291,19 +446,59 @@ export function App() {
 
   const doExport = async () => {
     if (!pdfBytes) return;
-    setBusy(true);
+    setNotice(null);
+    setBusy("exporting");
     try {
+      const overflow = new Set<number>();
+      const warnings = { missingLink: false };
       const bytes = await exportPdf({
         originalBytes: pdfBytes,
         doc: { annotations, pages, form: {} },
         importedBytes: importedBytes.current,
         loadFontBytes: loadHandwritingFontBytes,
+        onMissingLink: () => {
+          warnings.missingLink = true;
+        },
+        onTextOverflow: (pageNumber) => {
+          overflow.add(pageNumber);
+        },
       });
+      if (overflow.size) {
+        const label = t(overflow.size === 1 ? "linkPage" : "pages");
+        if (!window.confirm(`${label} ${[...overflow].join(", ")}. ${t("textOverflow")}`)) return;
+      }
       download(bytes, "edited.pdf");
+      if (warnings.missingLink) setNotice("missingLink");
+    } catch (error) {
+      setNotice(error instanceof UnsupportedCharacters ? error : "exportError");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const characterLabel = (c: string) => {
+    if (c === "\u202f") return `${t("narrowNoBreakSpace")} (U+202F)`;
+    if (/[\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cn}]/u.test(c)) {
+      return `U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
+    }
+    return c;
+  };
+  const message = notice && (
+    <div role="alert" className="notice">
+      {notice instanceof UnsupportedCharacters
+        ? `${t("missingCharacters")} ${notice.characters.map(characterLabel).join(" ")}. ${notice.suggestion ? t("tryFont") + " " + notice.suggestion + "." : t("replaceCharacters")}`
+        : t(notice)}
+      <button
+        type="button"
+        aria-label={t("close")}
+        onClick={() => {
+          setNotice(null);
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
 
   const zoomPct = Math.round(scale * 100);
 
@@ -311,7 +506,7 @@ export function App() {
     <button
       type="button"
       className="btn btn-ghost"
-      aria-label="language"
+      aria-label={t("language")}
       onClick={() => {
         setLocale(locale === "fr" ? "en" : "fr");
       }}
@@ -337,6 +532,7 @@ export function App() {
             <h1>{t("appTitle")}</h1>
             <p>{t("tagline")}</p>
           </div>
+          {message}
           <Dropzone
             onFile={(f) => {
               void loadFile(f);
@@ -359,9 +555,9 @@ export function App() {
         <div className="seg">
           <button
             type="button"
-            aria-label="zoom out"
+            aria-label={t("zoomOut")}
             onClick={() => {
-              setScale((s) => Math.max(0.5, s - 0.15));
+              setZoom(Math.max(Math.min(0.5, fitted), scale - 0.15));
             }}
           >
             <IconZoomOut />
@@ -369,41 +565,60 @@ export function App() {
           <span className="zoom-val">{zoomPct}%</span>
           <button
             type="button"
-            aria-label="zoom in"
+            aria-label={t("zoomIn")}
             onClick={() => {
-              setScale((s) => Math.min(3, s + 0.15));
+              setZoom(Math.min(3, scale + 0.15));
             }}
           >
             <IconZoomIn />
           </button>
         </div>
         <div className="top-actions">
-          <button type="button" className="btn btn-ghost" onClick={reset}>
+          <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={reset}>
             <IconFile />
             {t("newFile")}
           </button>
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy !== null}
             onClick={() => {
               void doExport();
             }}
             data-testid="export-btn"
           >
             <IconDownload />
-            {busy ? t("exporting") : t("export")}
+            {t(busy ?? "export")}
           </button>
           {localeBtn}
         </div>
       </header>
 
-      <div className="workspace">
+      {message}
+      <div className="panel-toggles">
+        {(Object.keys(panels) as (keyof typeof panels)[]).map((id) => (
+          <button
+            key={id}
+            type="button"
+            className="btn"
+            aria-controls={id}
+            aria-expanded={panel === id}
+            onClick={() => {
+              setPanel(panel === id ? null : id);
+            }}
+          >
+            {t(panels[id])}
+          </button>
+        ))}
+      </div>
+      <div className="workspace" data-panel={panel}>
         <Toolbar tool={tool} onTool={pickTool} />
         <Thumbnails
           pages={pages}
           activePage={activePage}
           onSelectPage={(i) => {
+            setPanel(null);
+            if (annotations.some((a) => a.id === selectedId && a.page !== i)) setSelectedId(null);
             setActivePage(i);
             document
               .getElementById(`page-${i}`)
@@ -414,6 +629,7 @@ export function App() {
           onMove={movePage}
           onInsertBlank={insertBlank}
           onMerge={mergePdf}
+          busy={busy !== null}
         />
 
         <div className="canvas">
@@ -421,7 +637,7 @@ export function App() {
             <div
               className="page-wrap"
               id={`page-${i}`}
-              key={`${entry.source.kind}-${i}`}
+              key={entry.id}
               onPointerDown={() => {
                 setActivePage(i);
               }}
@@ -455,7 +671,7 @@ export function App() {
         <ElementsPanel
           annotations={annotations}
           selectedId={selectedId}
-          pageCount={pages.length}
+          pages={pages}
           onSelect={(id) => {
             setSelectedId(id);
             const a = annotations.find((x) => x.id === id);

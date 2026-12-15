@@ -100,6 +100,7 @@ export type InkAnnot = {
 export type MarkupAnnot = Rect & {
   id: AnnotId;
   type: "highlight" | "underline" | "strike";
+  rotation?: number;
   page: number;
   color: Rgb;
 };
@@ -123,7 +124,7 @@ export type ImageAnnot = Rect & {
 export type LinkTarget =
   | { kind: "url"; value: string }
   | { kind: "email"; value: string }
-  | { kind: "page"; value: number }; // 0-based page index in the FINAL document
+  | { kind: "page"; value: string }; // stable destination page ID
 
 export type LinkAnnot = Rect & {
   id: AnnotId;
@@ -153,6 +154,7 @@ export type PageSource =
 export type PageRotation = 0 | 90 | 180 | 270;
 
 export type PageEntry = {
+  id: string;
   source: PageSource;
   rotation: PageRotation;
 };
@@ -169,9 +171,12 @@ export type EditorDoc = {
 
 /** Geometry of one rendered page, needed to convert overlay -> PDF space. */
 export type PageGeometry = {
-  /** page width in PDF points (unrotated media box) */
+  /** Lower-left corner of the visible box in PDF coordinates. */
+  x: number;
+  y: number;
+  /** page width in PDF points (unrotated visible box) */
   widthPt: number;
-  /** page height in PDF points (unrotated media box) */
+  /** page height in PDF points (unrotated visible box) */
   heightPt: number;
   /** overlay render scale: overlayPx = pt * scale */
   scale: number;

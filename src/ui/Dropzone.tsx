@@ -9,7 +9,7 @@ export function Dropzone({ onFile }: { onFile: (file: File) => void }) {
 
   const pick = (files: FileList | null) => {
     const file = files?.[0];
-    if (file && file.type === "application/pdf") onFile(file);
+    if (file) onFile(file);
   };
 
   return (
@@ -44,6 +44,7 @@ export function Dropzone({ onFile }: { onFile: (file: File) => void }) {
         data-testid="file-input"
         onChange={(e) => {
           pick(e.target.files);
+          e.target.value = "";
         }}
       />
     </div>

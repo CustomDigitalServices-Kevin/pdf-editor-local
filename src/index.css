@@ -162,6 +162,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -227,6 +228,22 @@ input[type="range"] {
   color: var(--color-text);
   cursor: default;
   background: transparent;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  color: #f4c48a;
+  background: var(--color-surface-2);
+  overflow-wrap: anywhere;
+  max-height: 25vh;
+  overflow: auto;
+}
+.panel-toggles {
+  display: none;
 }
 
 .workspace {
@@ -408,6 +425,9 @@ input[type="range"] {
   inset: 0;
   touch-action: none;
 }
+.page-overlay:focus-visible {
+  outline: 2px solid var(--color-accent);
+}
 .page-overlay.placing {
   cursor: crosshair;
 }
@@ -566,6 +586,16 @@ input[type="range"] {
   cursor: pointer;
   color: var(--color-text-muted);
 }
+.el-select {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  text-align: left;
+  color: inherit;
+  gap: var(--space-2);
+  padding: 0;
+}
 .el-row:hover {
   background: var(--color-surface-2);
   color: var(--color-text);
@@ -718,14 +748,14 @@ input[type="range"] {
    Modal (signature)
    ========================================================================== */
 .modal-backdrop {
-  position: fixed;
-  inset: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.modal-backdrop::backdrop {
   background: rgba(4, 4, 6, 0.62);
   backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 50;
 }
 .modal {
   background: var(--color-surface);
@@ -741,6 +771,8 @@ input[type="range"] {
   font-weight: 600;
 }
 .sign-canvas {
+  width: min(480px, 100%);
+  height: auto;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   background: #fff;
@@ -751,4 +783,83 @@ input[type="range"] {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
+}
+
+@media (width < 900px) {
+  .landing {
+    padding: var(--space-3);
+    overflow: auto;
+    justify-content: safe center;
+  }
+  .topbar,
+  .top-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-1);
+  }
+  .topbar {
+    height: auto;
+    padding: var(--space-1);
+  }
+  .topbar:has(.top-actions) :is(.brand, .spacer),
+  .top-actions svg {
+    display: none;
+  }
+  .top-actions .btn {
+    padding: 7px;
+  }
+  .panel-toggles {
+    display: flex;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    background: var(--color-surface);
+  }
+  .panel-toggles [aria-expanded="true"] {
+    color: var(--color-accent);
+  }
+  .workspace {
+    position: relative;
+  }
+  .workspace > :is(.toolrail, .pages-panel, .elements, .props-empty) {
+    display: none;
+    position: absolute;
+    inset-block: 0;
+    z-index: 10;
+    box-shadow: var(--shadow-pop);
+    max-width: 100%;
+  }
+  .workspace[data-panel="toolrail"] .toolrail,
+  .workspace[data-panel="pages-panel"] .pages-panel {
+    display: flex;
+    left: 0;
+  }
+  .workspace[data-panel="elements"] #elements {
+    display: block;
+    right: 0;
+    width: 310px;
+  }
+  .tool {
+    flex-shrink: 0;
+  }
+  .canvas {
+    min-width: 0;
+    padding: var(--space-3) var(--space-2);
+  }
+  .page-overlay:not(.placing) {
+    touch-action: pan-x pan-y;
+  }
+  .vector-layer,
+  .vector-layer line,
+  .vector-layer polyline,
+  [data-annot],
+  [data-resize] {
+    touch-action: none;
+  }
+  .modal {
+    padding: var(--space-3);
+  }
+  .modal-actions {
+    flex-wrap: wrap;
+  }
 }

@@ -20,9 +20,9 @@ export async function loadPdf(bytes: Uint8Array): Promise<PdfDoc> {
 }
 
 export type PageInfo = {
-  /** unrotated media-box width in PDF points */
+  /** Unrotated visible width in physical points. */
   mediaWidth: number;
-  /** unrotated media-box height in PDF points */
+  /** Unrotated visible height in physical points. */
   mediaHeight: number;
   /** the page's intrinsic /Rotate, degrees */
   intrinsicRotation: number;
@@ -30,14 +30,10 @@ export type PageInfo = {
 
 export async function getPageInfo(doc: PdfDoc, pageNumber: number): Promise<PageInfo> {
   const page = await doc.getPage(pageNumber);
-  const view = page.view;
-  const x0 = view[0] ?? 0;
-  const y0 = view[1] ?? 0;
-  const x1 = view[2] ?? 0;
-  const y1 = view[3] ?? 0;
+  const view = page.getViewport({ scale: 1, rotation: 0 });
   return {
-    mediaWidth: x1 - x0,
-    mediaHeight: y1 - y0,
+    mediaWidth: view.width,
+    mediaHeight: view.height,
     intrinsicRotation: page.rotate,
   };
 }
@@ -54,13 +50,24 @@ export async function renderPage(
   canvas: HTMLCanvasElement,
   scale: number,
   rotation: number,
+  signal: AbortSignal,
 ): Promise<RenderedSize> {
   const page = await doc.getPage(pageNumber);
+  signal.throwIfAborted();
   const viewport = page.getViewport({ scale, rotation });
   canvas.width = Math.floor(viewport.width);
   canvas.height = Math.floor(viewport.height);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas 2d context unavailable");
-  await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+  const task = page.render({ canvasContext: ctx, viewport, canvas });
+  const cancel = () => {
+    task.cancel();
+  };
+  signal.addEventListener("abort", cancel);
+  try {
+    await task.promise;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
   return { widthPx: canvas.width, heightPx: canvas.height };
 }

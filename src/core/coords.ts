@@ -9,17 +9,15 @@
 // PDF space (what @cantoo/pdf-lib draws into):
 //   - origin bottom-left, y grows upward
 //   - unit = PDF point
-//   - the UNROTATED media box; the viewer re-applies /Rotate at display time.
+//   - the UNROTATED visible box; the viewer re-applies /Rotate at display time.
 //
 // So a point the user places in the rotated view must be mapped back into the
-// unrotated media box, or it lands in the wrong corner on a rotated page.
+// unrotated visible box, or it lands in the wrong corner on a rotated page.
 
 import type { PageGeometry, Rect } from "./types";
 
 /** Viewport (rotated view) dimensions in PDF points. */
-export function viewportDims(
-  geom: Pick<PageGeometry, "widthPt" | "heightPt" | "rotation">,
-): {
+export function viewportDims(geom: Pick<PageGeometry, "widthPt" | "heightPt" | "rotation">): {
   Wv: number;
   Hv: number;
 } {
@@ -41,7 +39,7 @@ export function ptToPx(value: number, scale: number): number {
 
 /**
  * Map one overlay point (top-left origin, px, in the rotated view) to a PDF
- * point (bottom-left origin, points, in the unrotated media box).
+ * point (bottom-left origin, points, in the unrotated visible box).
  */
 export function pointOverlayToPdf(
   px: number,
@@ -76,7 +74,7 @@ export function pointOverlayToPdf(
   }
 
   // media top-left -> media bottom-left (pdf-lib origin).
-  return { x: mx, y: Hm - my };
+  return { x: geom.x + mx, y: geom.y + Hm - my };
 }
 
 /**
@@ -118,10 +116,7 @@ export function lengthOverlayToPdf(px: number, geom: PageGeometry): number {
  * the sign handling lives with the caller; this returns the normalised 0..359
  * clockwise value userRotation - pageRotation.
  */
-export function effectiveRotation(
-  userRotation: number,
-  geom: PageGeometry,
-): number {
+export function effectiveRotation(userRotation: number, geom: PageGeometry): number {
   const raw = userRotation - geom.rotation;
   return ((raw % 360) + 360) % 360;
 }
