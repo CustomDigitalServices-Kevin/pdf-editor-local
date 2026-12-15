@@ -1,5 +1,5 @@
 import type { ComponentType, SVGProps } from "react";
-import type { Annotation, AnnotationType } from "../core/types";
+import type { Annotation, AnnotationType, PageEntry } from "../core/types";
 import { useLocale } from "../i18n/LocaleProvider";
 import type { MessageKey } from "../i18n/messages";
 import { AnnotationFields } from "./PropertyPanel";
@@ -38,14 +38,16 @@ const TYPE_ICON: Record<AnnotationType, IconCmp> = {
   link: IconLink,
 };
 
-function label(a: Annotation, t: (k: MessageKey) => string): string {
+function label(a: Annotation, pages: PageEntry[], t: (k: MessageKey) => string): string {
   const base = t(`tool_${a.type}` as MessageKey);
   if (a.type === "text") {
     const text = a.text.trim();
     return text ? (text.length > 26 ? `${text.slice(0, 26)}…` : text) : base;
   }
   if (a.type === "link") {
-    const target = a.target.kind === "page" ? `p.${a.target.value + 1}` : a.target.value;
+    const index = pages.findIndex((p) => p.id === a.target.value);
+    const target =
+      a.target.kind === "page" ? (index < 0 ? t("deletedPage") : `p.${index + 1}`) : a.target.value;
     return `${base} · ${target}`;
   }
   return base;
@@ -54,7 +56,7 @@ function label(a: Annotation, t: (k: MessageKey) => string): string {
 type Props = {
   annotations: Annotation[];
   selectedId: string | null;
-  pageCount: number;
+  pages: PageEntry[];
   onSelect: (id: string) => void;
   onChange: (next: Annotation) => void;
   onDelete: (id: string) => void;
@@ -63,7 +65,7 @@ type Props = {
 export function ElementsPanel({
   annotations,
   selectedId,
-  pageCount,
+  pages,
   onSelect,
   onChange,
   onDelete,
@@ -71,11 +73,15 @@ export function ElementsPanel({
   const { t } = useLocale();
 
   if (annotations.length === 0) {
-    return <div className="props-empty">{t("noElements")}</div>;
+    return (
+      <div id="elements" className="props-empty">
+        {t("noElements")}
+      </div>
+    );
   }
 
   return (
-    <div className="elements">
+    <div id="elements" className="elements">
       <div className="props-head">
         {t("elements")} <span className="el-count">{annotations.length}</span>
       </div>
@@ -85,17 +91,21 @@ export function ElementsPanel({
           const active = a.id === selectedId;
           return (
             <li key={a.id} className={`el-item${active ? " active" : ""}`}>
-              <div
-                className="el-row"
-                onClick={() => {
-                  onSelect(a.id);
-                }}
-                data-testid={`el-${a.id}`}
-              >
-                <span className="el-icon">
-                  <Icon />
-                </span>
-                <span className="el-label">{label(a, t)}</span>
+              <div className="el-row">
+                <button
+                  type="button"
+                  className="el-select"
+                  aria-pressed={active}
+                  onClick={() => {
+                    onSelect(a.id);
+                  }}
+                  data-testid={`el-${a.id}`}
+                >
+                  <span className="el-icon">
+                    <Icon />
+                  </span>
+                  <span className="el-label">{label(a, pages, t)}</span>
+                </button>
                 <button
                   type="button"
                   className="el-del"
@@ -112,7 +122,7 @@ export function ElementsPanel({
               </div>
               {active && (
                 <div className="el-fields">
-                  <AnnotationFields annotation={a} pageCount={pageCount} onChange={onChange} />
+                  <AnnotationFields annotation={a} pages={pages} onChange={onChange} />
                 </div>
               )}
             </li>
